@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import html
@@ -16,13 +17,21 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode
 
 import qrcode
 from fastapi import Cookie, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
+
+# Load the repository-root .env for local runs; Vercel supplies env vars directly.
+if not os.getenv("VERCEL"):
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+    except ImportError:
+        pass
 
 UTC = timezone.utc
 PHNOM_PENH = ZoneInfo("Asia/Phnom_Penh")
@@ -207,6 +216,10 @@ class TelegramData(BaseModel):
     station_code: str | None = None
 
 
+class TelegramMiniAppData(BaseModel):
+    init_data: str = Field(min_length=1, max_length=8192)
+
+
 class QrValidate(BaseModel):
     token: str
     station_code: str | None = None
@@ -279,6 +292,52 @@ def telegram_auth(body: TelegramData, response: Response):
     response.set_cookie("eams_session", session_id, httponly=True, secure=production, samesite="none" if production else "lax", max_age=30*86400, path="/")
     original_qr = {"station_code":body.station_code} if body.station_code else None
     return {"employee":{"employee_id":employee["employee_id"],"employee_name":employee["employee_name"]},"qr_context":original_qr}
+
+
+@app.post("/api/v1/auth/telegram/miniapp")
+def telegram_miniapp_auth(body: TelegramMiniAppData, response: Response):
+    bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    if not bot_token:
+        raise HTTPException(503, "Telegram sign-in is not configured. Add the Telegram bot token.")
+    fields = dict(parse_qsl(body.init_data, keep_blank_values=True))
+    supplied_hash = fields.pop("hash", "")
+    fields.pop("signature", None)
+    if not supplied_hash:
+        raise HTTPException(401, "Telegram Mini App data is incomplete.")
+    check_string = "\n".join(f"{key}={value}" for key, value in sorted(fields.items()))
+    secret_key = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
+    expected_hash = hmac.new(secret_key, check_string.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected_hash, supplied_hash):
+        raise HTTPException(401, "Telegram Mini App sign-in could not be verified.")
+    try:
+        auth_date = int(fields.get("auth_date", "0"))
+        telegram_user = json.loads(fields["user"])
+        telegram_id = str(telegram_user["id"])
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        raise HTTPException(401, "Telegram Mini App user data is invalid.")
+    if abs(now_utc().timestamp() - auth_date) > 3600:
+        raise HTTPException(401, "Telegram sign-in expired. Open the app from the QR code again.")
+    employee = next((e for e in read_records("employees") if e["telegram_user_id"] == telegram_id and e["status"] == "ACTIVE"), None)
+    if not employee:
+        raise HTTPException(403, "This Telegram account is not linked to an active employee.")
+    qr_context = None
+    start_param = fields.get("start_param", "")
+    if start_param and start_param != "attendance":
+        try:
+            encoded = start_param + "=" * (-len(start_param) % 4)
+            context = json.loads(base64.urlsafe_b64decode(encoded).decode("utf-8"))
+            qr, station = validate_qr(context["token"], context["station_code"])
+            location = next(x for x in read_records("locations") if x["location_code"] == qr["location_code"])
+            qr_context = {"token":context["token"],"station_code":station["station_code"],"location_code":qr["location_code"],"allowed_modes":station["allowed_modes"],"expires_at":None,"location_name":location["location_name"]}
+        except (KeyError, ValueError, UnicodeDecodeError, json.JSONDecodeError, binascii.Error):
+            raise HTTPException(400, "The scanned attendance station could not be restored. Scan its QR code again.")
+    session_id = secrets.token_urlsafe(36)
+    sessions = read_records("user_sessions")
+    sessions.append({"session_hash":hashlib.sha256(session_id.encode()).hexdigest(),"employee_id":employee["employee_id"],"created_at":iso_utc(),"expires_at":iso_utc(now_utc()+timedelta(days=30))})
+    write_records("user_sessions", sessions)
+    production = os.getenv("APP_ENV") == "production"
+    response.set_cookie("eams_session", session_id, httponly=True, secure=production, samesite="none" if production else "lax", max_age=30*86400, path="/")
+    return {"employee":{"employee_id":employee["employee_id"],"employee_name":employee["employee_name"]},"qr_context":qr_context}
 
 
 @app.get("/api/v1/auth/telegram/callback")
@@ -397,6 +456,6 @@ def qr_image(station_code: str):
 def telegram_widget(qr_token: str = "", station_code: str = ""):
     bot_name = os.getenv("TELEGRAM_BOT_USERNAME", "")
     if not bot_name:
-        raise HTTPException(503, "Telegram bot is not configured.")
+        raise HTTPException(503, "Set TELEGRAM_BOT_USERNAME in the backend environment, then restart or redeploy the API.")
     callback = configured_url('PUBLIC_API_URL', 'http://localhost:8000') + '/api/v1/auth/telegram/callback?' + urlencode({'qr_token':qr_token,'station_code':station_code})
     return HTMLResponse(f'''<!doctype html><meta name="viewport" content="width=device-width"><h3>Sign in with Telegram</h3><div id="tg"></div><script async src="https://telegram.org/js/telegram-widget.js?22" data-telegram-login="{html.escape(bot_name, quote=True)}" data-size="large" data-auth-url="{html.escape(callback, quote=True)}" data-request-access="write"></script>''')
