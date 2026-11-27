@@ -301,7 +301,7 @@ def telegram_miniapp_auth(body: TelegramMiniAppData, response: Response):
         raise HTTPException(503, "Telegram sign-in is not configured. Add the Telegram bot token.")
     fields = dict(parse_qsl(body.init_data, keep_blank_values=True))
     supplied_hash = fields.pop("hash", "")
-    fields.pop("signature", None)
+    
     if not supplied_hash:
         raise HTTPException(401, "Telegram Mini App data is incomplete.")
     check_string = "\n".join(f"{key}={value}" for key, value in sorted(fields.items()))
