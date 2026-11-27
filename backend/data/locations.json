@@ -1,0 +1,9 @@
+[
+  {
+    "location_code": "OMR-TK",
+    "location_name": "Techno Park Office",
+    "latitude": 11.5564,
+    "longitude": 104.9282,
+    "geofence_radius_m": 100
+  }
+]

@@ -1,0 +1,30 @@
+[
+  {
+    "station_code": "OMR-TK-MAIN",
+    "location_code": "OMR-TK",
+    "station_name": "Main Entrance",
+    "status": "ACTIVE",
+    "allowed_modes": [
+      "OFFICE"
+    ]
+  },
+  {
+    "station_code": "OMR-BK-MAIN",
+    "location_code": "OMR-TK",
+    "station_name": "Outside Attendance",
+    "status": "ACTIVE",
+    "allowed_modes": [
+      "OUTSIDE"
+    ]
+  },
+  {
+    "station_code": "OMR-CK-MAIN",
+    "location_code": "OMR-TK",
+    "station_name": "Office / Outside",
+    "status": "ACTIVE",
+    "allowed_modes": [
+      "OFFICE",
+      "OUTSIDE"
+    ]
+  }
+]
